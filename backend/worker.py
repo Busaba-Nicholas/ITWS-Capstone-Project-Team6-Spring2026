@@ -40,7 +40,13 @@ def run_potree_conversion(name):
     try:
         update_status(name, "processing", error=None)
 
-        raw_file = os.path.join(RAW_DIR, f"{name}.laz")
+        # Support both .las (from sem-seg pipeline) and .laz (from direct upload)
+        las_path = os.path.join(RAW_DIR, f"{name}.las")
+        laz_path = os.path.join(RAW_DIR, f"{name}.laz")
+        if os.path.exists(las_path):
+            raw_file = las_path
+        else:
+            raw_file = laz_path
         output_dir = os.path.join(POINTCLOUD_DIR, name)
 
         cmd = [
