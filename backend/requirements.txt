@@ -6,3 +6,4 @@ flask-cors
 laspy
 scikit-learn
 lazrs
+torch

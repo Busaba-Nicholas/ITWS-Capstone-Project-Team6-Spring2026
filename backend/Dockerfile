@@ -1,7 +1,13 @@
 # Development Dockerfile - enables hot reload
-FROM python:3.11-slim
+FROM --platform=linux/amd64 python:3.11-slim
 
 WORKDIR /app
+
+# Install libc6 so the x86-64 PotreeConverter ELF binary can find its
+# dynamic linker (/lib64/ld-linux-x86-64.so.2).
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libc6 \
+    && rm -rf /var/lib/apt/lists/*
 
 # Copy requirements
 COPY requirements.txt .
