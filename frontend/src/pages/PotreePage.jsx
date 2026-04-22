@@ -122,15 +122,23 @@ export default function PotreePage() {
     return () => clearInterval(intervalId);
   }, []);
 
+  const statusOrder = {
+    successful: 0,
+    processing: 1,
+    error: 2,
+  };
+
   // Convert API shape: {status: [[name, error], ...]} -> [{name, status, error}, ...]
-  const pointCloudList = Object.entries(pointClouds).flatMap(([status, entries]) =>
-    entries.map(([name, error, description]) => ({
-      name,
-      status,
-      error,
-      description,
-    }))
-  );
+  const pointCloudList = Object.entries(pointClouds)
+    .flatMap(([status, entries]) =>
+      entries.map(([name, error, description]) => ({
+        name,
+        status,
+        error,
+        description,
+      }))
+    )
+    .sort((a, b) => (statusOrder[a.status] ?? 99) - (statusOrder[b.status] ?? 99));
 
   return (
     <div className="h-[calc(100vh-4rem)] overflow-hidden app-surface text-foreground">
@@ -147,7 +155,7 @@ export default function PotreePage() {
                     Point Clouds
                   </h2>
                   <p className="text-sm text-[color:var(--foreground)]/60 mt-1">
-                    Browse uploaded and processed files
+                    Browse uploaded files
                   </p>
                 </div>
                 <div className="px-2.5 py-1 rounded-lg bg-[var(--blue-primary)]/10 border border-[var(--blue-primary)]/20 text-[var(--blue-primary)] text-sm font-medium">
