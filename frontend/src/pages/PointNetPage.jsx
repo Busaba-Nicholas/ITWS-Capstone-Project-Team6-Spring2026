@@ -1,10 +1,8 @@
 import React, { useState, useCallback } from "react";
-import { useNavigate } from "react-router";
 import Plot from "react-plotly.js";
 import { BASE_API_URL } from "../scripts/config.js";
 
 const PointNetPage = () => {
-  const navigate = useNavigate();
   const [points, setPoints] = useState([]);
   const [prediction, setPrediction] = useState("");
   const [confidence, setConfidence] = useState(null);
@@ -89,71 +87,6 @@ const PointNetPage = () => {
     } catch (err) {
       console.error("❌ Sem seg error:", err);
     } finally {
-      setIsLoading(false);
-    }
-  };
-
-  // Handle semantic segmentation via Potree (full point cloud)
-  const processSemSegPotree = async (file) => {
-    if (!file) return;
-
-    const name = prompt(
-      "Enter a name for this segmentation result (no spaces):",
-      file.name.replace(".txt", "").replace(/\s+/g, "_") + "_semseg"
-    );
-    if (!name) return;
-
-    setIsLoading(true);
-    setLoadingMessage(
-      "Running semantic segmentation on all points — this will take several minutes. You will be redirected to the Potree viewer when ready..."
-    );
-    setFileName(file.name);
-
-    try {
-      const formData = new FormData();
-      formData.append("file", file);
-      formData.append("name", name);
-      formData.append("description", `Semantic segmentation of ${file.name}`);
-
-      const res = await fetch(`${BASE_API_URL}/predict_sem_seg_potree`, {
-        method: "POST",
-        body: formData,
-      });
-      const data = await res.json();
-
-      if (data.error) {
-        alert("Error: " + data.error);
-        setIsLoading(false);
-        return;
-      }
-
-      // Poll until conversion is complete then redirect to Potree viewer
-      const pollName = data.name;
-      const poll = setInterval(async () => {
-        try {
-          const statusRes = await fetch(`${BASE_API_URL}/api/pointclouds`);
-          const statusData = await statusRes.json();
-
-          const allClouds = Object.entries(statusData).flatMap(([status, entries]) =>
-            entries.map(([n, , ]) => ({ name: n, status }))
-          );
-          const thisCloud = allClouds.find((c) => c.name === pollName);
-
-          if (thisCloud?.status === "successful") {
-            clearInterval(poll);
-            setIsLoading(false);
-            navigate(`/potree`);
-          } else if (thisCloud?.status === "error") {
-            clearInterval(poll);
-            setIsLoading(false);
-            alert("Potree conversion failed. Check the Potree viewer page for details.");
-          }
-        } catch (e) {
-          console.error("Poll error:", e);
-        }
-      }, 5000);
-    } catch (err) {
-      console.error("❌ Sem seg Potree error:", err);
       setIsLoading(false);
     }
   };
@@ -344,10 +277,6 @@ const PointNetPage = () => {
                         <input type="file" accept=".txt" onChange={(e) => processSemSeg(e.target.files[0])} className="hidden" />
                       </label>
                     </div>
-                    <label className="w-full text-center py-2 rounded-lg bg-emerald-600 text-white text-sm font-medium cursor-pointer hover:opacity-90 transition-opacity">
-                      Sem Seg → Potree Viewer (Full Resolution)
-                      <input type="file" accept=".txt" onChange={(e) => processSemSegPotree(e.target.files[0])} className="hidden" />
-                    </label>
                   </div>
 
                   {/* File Name Display */}
