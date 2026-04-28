@@ -14,9 +14,8 @@
     <link rel="stylesheet" href="/potree/libs/jstree/themes/mixed/style.css" />
 
     <style>
-      /* ── Semantic segmentation legend ─────────────────────────────────── */
       #sem-seg-legend {
-        display: none;           /* hidden until the cloud name ends in _semseg */
+        display: none;
         position: absolute;
         bottom: 24px;
         right: 24px;
@@ -32,7 +31,7 @@
         font-size: 13px;
         min-width: 160px;
         box-shadow: 0 4px 20px rgba(0,0,0,0.5);
-        pointer-events: none;   /* don't steal mouse from Potree */
+        pointer-events: none;
         user-select: none;
       }
       #sem-seg-legend h4 {
@@ -78,96 +77,135 @@
     <script src="/potree/libs/jstree/jstree.js"></script>
     <script src="/potree/libs/plasio/js/laslaz.js"></script>
     <script src="/potree/libs/potree/potree.js"></script>
-	
-	<!-- INCLUDE ADDITIONAL DEPENDENCIES HERE -->
-	<!-- INCLUDE SETTINGS HERE -->
-	
-	<div class="potree_container" style="position: absolute; width: 100%; height: 100%; left: 0px; top: 0px; ">
+
+	<div class="potree_container" style="position: absolute; width: 100%; height: 100%; left: 0px; top: 0px;">
 		<div id="potree_render_area" style="background-image: url('/potree/libs/potree/resources/images/background.jpg');"></div>
-		<div id="potree_sidebar_container"> </div>
+		<div id="potree_sidebar_container"></div>
 	</div>
 
-    <!-- ── Semantic segmentation legend panel ───────────────────────── -->
-    <div id="sem-seg-legend">
-      <h4>Seg. Labels</h4>
-      <!-- rows injected by JS below -->
-    </div>
 
 	<script>
-	
+
+        // ── Model classification schemes ────────────────────────────────────
+        // Colors are normalized RGBA (0.0–1.0) for Potree's classification API.
+        // RGB values match LABEL_COLORS in server.py exactly (divided by 255).
+        // The DEFAULT entry catches any unrecognised index.
+        const MODEL_SCHEMES = {
+            s3dis: {
+                0:  { visible: true, name: "ceiling",   color: [0.596, 0.875, 0.541, 1.0] },
+                1:  { visible: true, name: "floor",     color: [0.682, 0.780, 0.910, 1.0] },
+                2:  { visible: true, name: "wall",      color: [1.000, 0.733, 0.471, 1.0] },
+                3:  { visible: true, name: "beam",      color: [0.737, 0.741, 0.133, 1.0] },
+                4:  { visible: true, name: "column",    color: [0.549, 0.337, 0.294, 1.0] },
+                5:  { visible: true, name: "window",    color: [1.000, 0.596, 0.588, 1.0] },
+                6:  { visible: true, name: "door",      color: [0.839, 0.153, 0.157, 1.0] },
+                7:  { visible: true, name: "table",     color: [0.773, 0.690, 0.835, 1.0] },
+                8:  { visible: true, name: "chair",     color: [0.580, 0.404, 0.741, 1.0] },
+                9:  { visible: true, name: "sofa",      color: [0.769, 0.612, 0.580, 1.0] },
+                10: { visible: true, name: "bookcase",  color: [0.090, 0.745, 0.812, 1.0] },
+                11: { visible: true, name: "board",     color: [0.969, 0.714, 0.824, 1.0] },
+                12: { visible: true, name: "clutter",   color: [0.859, 0.859, 0.553, 1.0] },
+                DEFAULT: { visible: true, name: "other", color: [0.5, 0.5, 0.5, 1.0] },
+            },
+            mep: {
+                0: { visible: true, name: "pipe",        color: [0.122, 0.467, 0.706, 1.0] },
+                1: { visible: true, name: "duct",        color: [1.000, 0.498, 0.055, 1.0] },
+                2: { visible: true, name: "conduit",     color: [0.173, 0.627, 0.173, 1.0] },
+                3: { visible: true, name: "equipment",   color: [0.839, 0.153, 0.157, 1.0] },
+                4: { visible: true, name: "hanger",      color: [0.580, 0.404, 0.741, 1.0] },
+                5: { visible: true, name: "structure",   color: [0.549, 0.337, 0.294, 1.0] },
+                6: { visible: true, name: "insulation",  color: [0.890, 0.467, 0.761, 1.0] },
+                7: { visible: true, name: "other",       color: [0.737, 0.741, 0.133, 1.0] },
+                DEFAULT: { visible: true, name: "unknown", color: [0.5, 0.5, 0.5, 1.0] },
+            },
+        };
+
+        // Injected by Flask — tells us which model was used for this point cloud
+        const MODEL_KEY  = "{{ model_key }}";
+        const CLOUD_NAME = "{{ cloud_name }}";
+        const scheme = MODEL_SCHEMES[MODEL_KEY] || MODEL_SCHEMES["s3dis"];
+
+		// ── Potree viewer setup ─────────────────────────────────────────────
 		window.viewer = new Potree.Viewer(document.getElementById("potree_render_area"));
-		
+
 		viewer.setEDLEnabled(true);
 		viewer.setFOV(60);
 		viewer.setPointBudget(2_000_000);
-		<!-- INCLUDE SETTINGS HERE -->
 		viewer.loadSettingsFromURL();
-		
 		viewer.setDescription("");
-		
+
 		viewer.loadGUI(() => {
 			viewer.setLanguage('en');
 			$("#menu_appearance").next().show();
 			$("#menu_tools").next().show();
 			$("#menu_clipping").next().show();
-			// viewer.toggleSidebar();
+
+            // ── Overwrite Potree's hardcoded ClassificationScheme ──
+            // Must run inside loadGUI() — after Potree is initialised but before
+            // the sidebar classification list is stamped into the DOM.
+            if (CLOUD_NAME.includes("semseg") || CLOUD_NAME.includes("sem_seg")) {
+                const newTable = { DEFAULT: ClassificationScheme.DEFAULT.DEFAULT };
+                Object.entries(scheme).forEach(([k, entry]) => {
+                    if (k === "DEFAULT") return;
+                    newTable[parseInt(k)] = { visible: true, name: entry.name, color: entry.color };
+                });
+                ClassificationScheme.DEFAULT = newTable;
+            }
 		});
 
 		Potree.loadPointCloud(" {{ pointcloud_url }} ").then(e => {
 			let scene = viewer.scene;
 			let pointcloud = e.pointcloud;
-			
 			let material = pointcloud.material;
+
 			material.size = 1;
 			material.pointSizeType = Potree.PointSizeType.ADAPTIVE;
 			material.shape = Potree.PointShape.SQUARE;
-			material.activeAttributeName = "rgba";
-			
+
+            const isSemSeg = CLOUD_NAME.includes("semseg") || CLOUD_NAME.includes("sem_seg");
+
+            if (isSemSeg) {
+                // Switch Potree to render by classification so the filter panel
+                // uses our named scheme instead of the default LAS categories
+                material.activeAttributeName = "classification";
+                material.classification = scheme;
+
+                // Rename sidebar classification labels to match our scheme.
+                // Potree renders the list once during loadGUI() using its own default
+                // LAS names, so we patch the DOM after a short delay to let it settle.
+                setTimeout(() => {
+                    // Potree 1.8.0 gives every classification row a checkbox with
+                    // id="chkClassification_N" and a sibling <span style="flex-grow: 1">
+                    // containing the label text. We patch each span directly by index.
+                    let patched = 0;
+                    Object.entries(scheme).forEach(([k, entry]) => {
+                        if (k === "DEFAULT") return;
+                        const idx = parseInt(k);
+                        const checkbox = document.getElementById(`chkClassification_${idx}`);
+                        if (!checkbox) return;
+                        const label = checkbox.closest("label");
+                        if (!label) return;
+                        const span = label.querySelector("span[style*='flex-grow']");
+                        if (!span) return;
+                        span.textContent = entry.name;
+                        patched++;
+                    });
+                    if (patched > 0) {
+                        console.log(`[semseg] Patched ${patched} classification labels.`);
+                    } else {
+                        console.warn("[semseg] No classification labels were patched.");
+                    }
+                }, 1000);
+
+            } else {
+                material.activeAttributeName = "rgba";
+            }
+
 			scene.addPointCloud(pointcloud);
-			
 			viewer.fitToScreen();
 		});
 
-        // ── Build legend if this is a semantic-segmentation point cloud ──
-        (function buildLegend() {
-          const cloudName = "{{ cloud_name }}";
-          if (!cloudName.includes("semseg") && !cloudName.includes("sem_seg")) return;
 
-          const SEM_CLASSES = [
-            "ceiling", "floor", "wall", "beam", "column",
-            "window", "door", "table", "chair", "sofa",
-            "bookcase", "board", "clutter"
-          ];
-          // RGB values matching LABEL_COLORS in server.py
-          const LABEL_COLORS = [
-            [152, 223, 138],  // ceiling
-            [174, 199, 232],  // floor
-            [255, 187, 120],  // wall
-            [188, 189,  34],  // beam
-            [140,  86,  75],  // column
-            [255, 152, 150],  // window
-            [214,  39,  40],  // door
-            [197, 176, 213],  // table
-            [148, 103, 189],  // chair
-            [196, 156, 148],  // sofa
-            [ 23, 190, 207],  // bookcase
-            [247, 182, 210],  // board
-            [219, 219, 141],  // clutter
-          ];
-
-          const legend = document.getElementById("sem-seg-legend");
-          legend.style.display = "block";
-
-          SEM_CLASSES.forEach((label, i) => {
-            const [r, g, b] = LABEL_COLORS[i];
-            const row = document.createElement("div");
-            row.className = "legend-row";
-            row.innerHTML =
-              `<span class="legend-swatch" style="background:rgb(${r},${g},${b});"></span>` +
-              `<span class="legend-label">${label}</span>`;
-            legend.appendChild(row);
-          });
-        })();
 	</script>
-  </body>
+</body>
 </html>

@@ -10,6 +10,7 @@ import shutil
 import torch
 import laspy
 from models.pointnet2_sem_seg import get_model as get_sem_model
+from models.mep_sem_seg import get_model as get_mep_model
 from worker import meta_path, start_worker, RAW_DIR, POINTCLOUD_DIR, write_meta, Job, job_queue
 
 app = Flask(__name__)
@@ -45,9 +46,103 @@ NUM_SEM_POINTS = 4096
 BLOCK_SIZE = 1.0  # 1m x 1m spatial blocks, same as training
 
 sem_model = get_sem_model(NUM_SEM_CLASSES)
-checkpoint = torch.load('log/sem_seg/best_model.pth', map_location='cpu', weights_only=False)
+checkpoint = torch.load('log/sem_seg/best_model_s3dis.pth', map_location='cpu', weights_only=False)
 sem_model.load_state_dict(checkpoint['model_state_dict'])
 sem_model.eval()
+
+# === Load MEP PointNet++ models (PyTorch) ===
+# MEP Dataset — 8-class model
+MEP_8_CLASSES = ['ceiling', 'floor', 'wall', 'beam', 'duct', 'pipe', 'equipment', 'cable_tray']
+NUM_MEP_8_CLASSES = 8
+
+mep_8_model = get_mep_model(num_classes=NUM_MEP_8_CLASSES, in_channels=6)
+try:
+    mep_8_ckpt = torch.load('log/sem_seg/best_model_8class.pth', map_location='cpu', weights_only=False)
+    mep_8_model.load_state_dict(mep_8_ckpt['model_state_dict'])
+    mep_8_model.eval()
+    MEP_8_AVAILABLE = True
+except Exception as e:
+    print(f"[WARN] MEP 8-class model not loaded: {e}")
+    MEP_8_AVAILABLE = False
+
+# MEP Dataset — binary model (MEP vs non-MEP)
+MEP_BINARY_CLASSES = ['non_mep', 'mep']
+NUM_MEP_BINARY_CLASSES = 2
+
+mep_binary_model = get_mep_model(num_classes=NUM_MEP_BINARY_CLASSES, in_channels=6)
+try:
+    mep_binary_ckpt = torch.load('log/sem_seg/best_model_binary.pth', map_location='cpu', weights_only=False)
+    mep_binary_model.load_state_dict(mep_binary_ckpt['model_state_dict'])
+    mep_binary_model.eval()
+    MEP_BINARY_AVAILABLE = True
+except Exception as e:
+    print(f"[WARN] MEP binary model not loaded: {e}")
+    MEP_BINARY_AVAILABLE = False
+
+# MEP Dataset — MEP-only model (segments only MEP classes)
+MEP_ONLY_CLASSES = ['duct', 'pipe', 'equipment', 'cable_tray']
+NUM_MEP_ONLY_CLASSES = 4
+
+mep_only_model = get_mep_model(num_classes=NUM_MEP_ONLY_CLASSES, in_channels=6)
+try:
+    mep_only_ckpt = torch.load('log/sem_seg/best_model_mep_only.pth', map_location='cpu', weights_only=False)
+    mep_only_model.load_state_dict(mep_only_ckpt['model_state_dict'])
+    mep_only_model.eval()
+    MEP_ONLY_AVAILABLE = True
+except Exception as e:
+    print(f"[WARN] MEP-only model not loaded: {e}")
+    MEP_ONLY_AVAILABLE = False
+
+MEP_8_LABEL_COLORS = {
+    0: [152, 223, 138],  # ceiling
+    1: [174, 199, 232],  # floor
+    2: [255, 187, 120],  # wall
+    3: [188, 189, 34],   # beam
+    4: [31, 119, 180],   # duct
+    5: [255, 127, 14],   # pipe
+    6: [44, 160, 44],    # equipment
+    7: [214, 39, 40],    # cable_tray
+}
+
+MEP_BINARY_LABEL_COLORS = {
+    0: [200, 200, 200],  # non_mep (gray)
+    1: [31, 119, 180],   # mep (blue)
+}
+
+MEP_ONLY_LABEL_COLORS = {
+    0: [31, 119, 180],   # duct
+    1: [255, 127, 14],   # pipe
+    2: [44, 160, 44],    # equipment
+    3: [214, 39, 40],    # cable_tray
+}
+
+# Map model names to their config
+MEP_MODEL_REGISTRY = {
+    'mep_8class': {
+        'model': mep_8_model,
+        'available': MEP_8_AVAILABLE,
+        'classes': MEP_8_CLASSES,
+        'num_classes': NUM_MEP_8_CLASSES,
+        'colors': MEP_8_LABEL_COLORS,
+        'label': 'MEP 8-Class',
+    },
+    'mep_binary': {
+        'model': mep_binary_model,
+        'available': MEP_BINARY_AVAILABLE,
+        'classes': MEP_BINARY_CLASSES,
+        'num_classes': NUM_MEP_BINARY_CLASSES,
+        'colors': MEP_BINARY_LABEL_COLORS,
+        'label': 'MEP Binary (MEP vs non-MEP)',
+    },
+    'mep_only': {
+        'model': mep_only_model,
+        'available': MEP_ONLY_AVAILABLE,
+        'classes': MEP_ONLY_CLASSES,
+        'num_classes': NUM_MEP_ONLY_CLASSES,
+        'colors': MEP_ONLY_LABEL_COLORS,
+        'label': 'MEP Only (4-Class)',
+    },
+}
 
 LABEL_COLORS = {
     0:  [152, 223, 138],  # ceiling
@@ -136,13 +231,16 @@ def segment_room(points):
     return pred_labels
 
 
-def write_colored_las(name, points, pred_labels):
+def write_colored_las(name, points, pred_labels, label_colors=None):
     """
     Writes a .las file with per-point RGB colors based on predicted labels.
     Saves to RAW_DIR so the worker can convert it with PotreeConverter.
+    label_colors: dict mapping int label -> [R, G, B]. Defaults to LABEL_COLORS (s3dis).
     """
+    if label_colors is None:
+        label_colors = LABEL_COLORS
     xyz = points[:, :3]
-    colors = np.array([LABEL_COLORS[int(l)] for l in pred_labels], dtype=np.uint16)
+    colors = np.array([label_colors[int(l)] for l in pred_labels], dtype=np.uint16)
     # LAS stores colors as 16-bit (0-65535), scale from 8-bit (0-255)
     colors_16bit = (colors * 256).astype(np.uint16)
 
@@ -157,6 +255,8 @@ def write_colored_las(name, points, pred_labels):
     las.red = colors_16bit[:, 0]
     las.green = colors_16bit[:, 1]
     las.blue = colors_16bit[:, 2]
+
+    las.classification = pred_labels.astype(np.uint8)
 
     out_path = os.path.join(RAW_DIR, f"{name}.las")
     las.write(out_path)
@@ -189,13 +289,123 @@ def predict():
     })
 
 
+def segment_room_mep(points, model_key):
+    """
+    Runs the selected MEP model on a point cloud.
+    points: np.ndarray of shape (N, 6) — XYZ + RGB
+    model_key: one of 'mep_8class', 'mep_binary', 'mep_only'
+    returns: (pred_labels np.ndarray (N,), colors dict, class_names list)
+    """
+    cfg = MEP_MODEL_REGISTRY[model_key]
+    if not cfg['available']:
+        raise RuntimeError(f"Model '{model_key}' weights are not loaded.")
+
+    model = cfg['model']
+    num_classes = cfg['num_classes']
+    colors = cfg['colors']
+    classes = cfg['classes']
+
+    xyz = points[:, :3]
+    rgb = points[:, 3:6] if points.shape[1] >= 6 else np.zeros((len(points), 3), dtype=np.float32)
+    rgb_norm = rgb / 255.0
+
+    xy_min = xyz[:, :2].min(axis=0)
+    xy_max = xyz[:, :2].max(axis=0)
+
+    N = xyz.shape[0]
+    vote_label_pool = np.zeros((N, num_classes), dtype=np.float32)
+
+    num_passes = 3
+    for _ in range(num_passes):
+        x_blocks = np.arange(xy_min[0], xy_max[0], BLOCK_SIZE)
+        y_blocks = np.arange(xy_min[1], xy_max[1], BLOCK_SIZE)
+
+        for bx in x_blocks:
+            for by in y_blocks:
+                mask = (
+                    (xyz[:, 0] >= bx) & (xyz[:, 0] < bx + BLOCK_SIZE) &
+                    (xyz[:, 1] >= by) & (xyz[:, 1] < by + BLOCK_SIZE)
+                )
+                block_idx = np.where(mask)[0]
+                if len(block_idx) == 0:
+                    continue
+
+                block_xyz = xyz[block_idx]
+                block_rgb = rgb_norm[block_idx]
+
+                if len(block_idx) >= NUM_SEM_POINTS:
+                    sample_idx = np.random.choice(len(block_idx), NUM_SEM_POINTS, replace=False)
+                else:
+                    sample_idx = np.concatenate([
+                        np.arange(len(block_idx)),
+                        np.random.choice(len(block_idx), NUM_SEM_POINTS - len(block_idx), replace=True)
+                    ])
+
+                sampled_xyz = block_xyz[sample_idx]
+                sampled_rgb = block_rgb[sample_idx]
+
+                xyz_min_b = sampled_xyz.min(axis=0)
+                xyz_max_b = sampled_xyz.max(axis=0)
+                sampled_xyz_local = (sampled_xyz - xyz_min_b) / (xyz_max_b - xyz_min_b + 1e-8)
+
+                # MEP model: raw_xyz + rgb_norm + local_xyz → (B, 9, N)
+                features = np.hstack([sampled_xyz, sampled_rgb, sampled_xyz_local])  # (N, 9)
+                tensor = torch.from_numpy(features.T).unsqueeze(0).float()           # (1, 9, N)
+
+                with torch.no_grad():
+                    pred_out, _ = model(tensor)                         # (1, N, num_classes)
+                    pred_scores = torch.softmax(pred_out, dim=2).squeeze(0).numpy()
+
+                original_idx = block_idx[sample_idx]
+                for i, orig_i in enumerate(original_idx):
+                    vote_label_pool[orig_i] += pred_scores[i]
+
+    pred_labels = np.argmax(vote_label_pool, axis=1)
+    no_vote_mask = vote_label_pool.sum(axis=1) == 0
+    pred_labels[no_vote_mask] = num_classes - 1
+
+    return pred_labels, colors, classes
+
+
+@app.route('/api/models', methods=['GET'])
+def list_models():
+    """Returns available segmentation models and their metadata."""
+    models = [
+        {
+            'key': 's3dis',
+            'label': 'PointNet++ S3DIS (13-Class)',
+            'available': True,
+            'classes': SEM_CLASSES,
+            'colors': {str(k): v for k, v in LABEL_COLORS.items()},
+        }
+    ]
+    for key, cfg in MEP_MODEL_REGISTRY.items():
+        models.append({
+            'key': key,
+            'label': cfg['label'],
+            'available': cfg['available'],
+            'classes': cfg['classes'],
+            'colors': {str(k): v for k, v in cfg['colors'].items()},
+        })
+    return jsonify(models)
+
+
 @app.route('/predict_sem_seg', methods=['POST'])
 def predict_sem_seg():
     """Runs segmentation and returns 50k points for Plotly visualization."""
     file = request.files['file']
+    model_key = request.form.get('model', 's3dis')
     points = np.loadtxt(file).astype(np.float32)
 
-    pred_labels = segment_room(points)
+    if model_key == 's3dis':
+        pred_labels = segment_room(points)
+        label_colors = LABEL_COLORS
+        label_classes = SEM_CLASSES
+    elif model_key in MEP_MODEL_REGISTRY:
+        pred_labels, label_colors, label_classes = segment_room_mep(points, model_key)
+    else:
+        return jsonify({'error': f'Unknown model: {model_key}'}), 400
+
     xyz = points[:, :3]
 
     MAX_VIS_POINTS = 50000
@@ -205,15 +415,21 @@ def predict_sem_seg():
         vis_idx = np.arange(len(pred_labels))
 
     xyz_vis = xyz[vis_idx]
-    colors_vis = [LABEL_COLORS[int(pred_labels[i])] for i in vis_idx]
-    label_names_vis = [SEM_CLASSES[int(pred_labels[i])] for i in vis_idx]
+    colors_vis = [label_colors[int(pred_labels[i])] for i in vis_idx]
+    label_names_vis = [label_classes[int(pred_labels[i])] for i in vis_idx]
+
+    legend = [
+        {"label": label_classes[k], "color": label_colors[k]}
+        for k in sorted(label_colors.keys())
+    ]
 
     return jsonify({
         "x": xyz_vis[:, 0].tolist(),
         "y": xyz_vis[:, 1].tolist(),
         "z": xyz_vis[:, 2].tolist(),
         "colors": colors_vis,
-        "label_names": label_names_vis
+        "label_names": label_names_vis,
+        "legend": legend,
     })
 
 
@@ -228,6 +444,7 @@ def predict_sem_seg_potree():
     file = request.files['file']
     name = request.form.get('name', '').strip()
     description = request.form.get('description', '').strip()
+    model_key = request.form.get('model', 's3dis')
 
     if not name:
         return jsonify({"error": "Missing name"}), 400
@@ -238,18 +455,25 @@ def predict_sem_seg_potree():
 
     points = np.loadtxt(file).astype(np.float32)
 
-    # Run full segmentation on all points
-    pred_labels = segment_room(points)
+    # Run full segmentation on all points using the selected model
+    if model_key == 's3dis':
+        pred_labels = segment_room(points)
+        label_colors = LABEL_COLORS
+    elif model_key in MEP_MODEL_REGISTRY:
+        pred_labels, label_colors, _ = segment_room_mep(points, model_key)
+    else:
+        return jsonify({"error": f"Unknown model: {model_key}"}), 400
 
     # Write colored .las file to RAW_DIR for PotreeConverter
-    write_colored_las(name, points, pred_labels)
+    write_colored_las(name, points, pred_labels, label_colors=label_colors)
 
     # Set up Potree output directory and meta
     os.makedirs(pc_dir)
     meta = {
         "name": name,
         "description": description if description else "Semantic segmentation result",
-        "status": "pending"
+        "status": "pending",
+        "model_key": model_key
     }
     write_meta(name, meta)
 
@@ -272,7 +496,14 @@ def pointcloud_file(cloud_name, filename):
 @app.route('/viewer/<cloud_name>')
 def viewer(cloud_name):
     pointcloud_url = f'/pointclouds/{cloud_name}/metadata.json'
-    return render_template('viewer.html', pointcloud_url=pointcloud_url, cloud_name=cloud_name)
+    mp = meta_path(cloud_name)
+    model_key = 's3dis'
+    if os.path.exists(mp):
+        with open(mp) as f:
+            meta = json.load(f)
+            model_key = meta.get('model_key', 's3dis')
+    return render_template('viewer.html', pointcloud_url=pointcloud_url,
+                           cloud_name=cloud_name, model_key=model_key)
 
 @app.route("/api/pointclouds", methods=["GET"])
 def list_pointclouds():
@@ -351,6 +582,17 @@ def delete_pointcloud():
         os.remove(raw_path_2)
 
     return jsonify({"message": "Pointcloud deleted", "name": name})
+
+@app.route('/api/pointclouds/download/<name>', methods=['GET'])
+def download_pointcloud(name):
+    """Download the raw .las file for a point cloud."""
+    for ext in ('las', 'laz'):
+        raw_path = os.path.join(RAW_DIR, f"{name}.{ext}")
+        if os.path.exists(raw_path):
+            return send_from_directory(RAW_DIR, f"{name}.{ext}",
+                                       as_attachment=True,
+                                       download_name=f"{name}.{ext}")
+    return jsonify({"error": "File not found"}), 404
 
 @app.route("/debug/jobqueue")
 def debug_jobqueue():

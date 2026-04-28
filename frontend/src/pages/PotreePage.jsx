@@ -5,11 +5,30 @@ import StatusBadge from "@/components/StatusBadge.jsx";
 import { BASE_API_URL } from "../scripts/config.js";
 import ToolTip from "@/components/ToolTip.jsx";
 
+const DEFAULT_MODELS = [
+  { key: "s3dis",      label: "PointNet++ S3DIS (13-Class)",   available: true },
+  { key: "mep_8class", label: "MEP 8-Class",                   available: true },
+  { key: "mep_binary", label: "MEP Binary (MEP vs non-MEP)",   available: true },
+  { key: "mep_only",   label: "MEP Only (4-Class)",             available: true },
+];
+
 export default function PotreePage() {
   const [pointClouds, setPointClouds] = useState({});
   const [selectedPointCloud, setSelectedPointCloud] = useState(null);
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
   const [isSemSegUploading, setIsSemSegUploading] = useState(false);
+
+  // Model selection
+  const [models, setModels] = useState(DEFAULT_MODELS);
+  const [selectedModel, setSelectedModel] = useState("s3dis");
+
+  // Fetch available models from backend on mount
+  useEffect(() => {
+    fetch(`${BASE_API_URL}/api/models`)
+      .then((r) => r.json())
+      .then((data) => { if (Array.isArray(data) && data.length > 0) setModels(data); })
+      .catch(() => {/* keep defaults */});
+  }, []);
 
   async function fetchPointClouds() {
     try {
@@ -68,6 +87,7 @@ export default function PotreePage() {
       formData.append("file", file);
       formData.append("name", name);
       formData.append("description", `Semantic segmentation of ${file.name}`);
+      formData.append("model", selectedModel);
 
       const res = await fetch(`${BASE_API_URL}/predict_sem_seg_potree`, {
         method: "POST",
@@ -239,18 +259,32 @@ export default function PotreePage() {
                       </div>
 
                       {status !== "processing" && (
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            deletePointCloud(name);
-                          }}
-                          className="shrink-0 w-8 h-8 rounded-lg hover:bg-red-50 text-[color:var(--foreground)]/55 hover:text-red-600 flex items-center justify-center transition-colors"
-                          aria-label={`Delete point cloud ${name}`}
-                          title="Delete point cloud"
-                          type="button"
-                        >
-                          🗑️
-                        </button>
+                        <div className="flex items-center gap-1">
+                          {status === "successful" && (
+                            <a
+                              href={`${BASE_API_URL}/api/pointclouds/download/${name}`}
+                              download
+                              onClick={(e) => e.stopPropagation()}
+                              className="shrink-0 w-8 h-8 rounded-lg hover:bg-blue-50 text-[color:var(--foreground)]/55 hover:text-blue-600 flex items-center justify-center transition-colors"
+                              aria-label={`Download point cloud ${name}`}
+                              title="Download .las file"
+                            >
+                              ⬇️
+                            </a>
+                          )}
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              deletePointCloud(name);
+                            }}
+                            className="shrink-0 w-8 h-8 rounded-lg hover:bg-red-50 text-[color:var(--foreground)]/55 hover:text-red-600 flex items-center justify-center transition-colors"
+                            aria-label={`Delete point cloud ${name}`}
+                            title="Delete point cloud"
+                            type="button"
+                          >
+                            🗑️
+                          </button>
+                        </div>
                       )}
                     </div>
                   </button>
@@ -260,6 +294,35 @@ export default function PotreePage() {
 
             {/* Footer actions */}
             <div className="border-t border-neutral-200 p-3 space-y-2 bg-white">
+              {/* Segmentation model selector */}
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-[color:var(--foreground)]/60 uppercase tracking-wider">
+                  Segmentation Model
+                </label>
+                <div className="relative">
+                  <select
+                    value={selectedModel}
+                    onChange={(e) => setSelectedModel(e.target.value)}
+                    disabled={isSemSegUploading}
+                    className="w-full appearance-none px-3 py-2 pr-8 rounded-lg border border-neutral-300
+                               bg-white text-sm text-[color:var(--foreground)] cursor-pointer
+                               focus:outline-none focus:ring-2 focus:ring-[var(--blue-primary)]/40
+                               focus:border-[var(--blue-primary)] transition-all
+                               disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    {models.map((m) => (
+                      <option key={m.key} value={m.key} disabled={!m.available}>
+                        {m.label}{!m.available ? " (unavailable)" : ""}
+                      </option>
+                    ))}
+                  </select>
+                  <div className="pointer-events-none absolute inset-y-0 right-2.5 flex items-center">
+                    <svg className="w-4 h-4 text-neutral-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                    </svg>
+                  </div>
+                </div>
+              </div>
               <label className={`block w-full text-center py-2.5 rounded-lg text-sm font-medium cursor-pointer transition-opacity ${
                 isSemSegUploading
                   ? "bg-emerald-500/70 text-white cursor-not-allowed"
